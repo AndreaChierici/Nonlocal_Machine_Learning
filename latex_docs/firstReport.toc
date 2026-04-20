@@ -1,0 +1,22 @@
+\contentsline {section}{\numberline {1}Problem Setting}{1}{section.1}%
+\contentsline {section}{\numberline {2}Module: \texttt {rect\_disk\_area.py}}{2}{section.2}%
+\contentsline {subsection}{\numberline {2.1}Purpose}{2}{subsection.2.1}%
+\contentsline {subsection}{\numberline {2.2}Algorithm}{2}{subsection.2.2}%
+\contentsline {subsection}{\numberline {2.3}Validation}{3}{subsection.2.3}%
+\contentsline {section}{\numberline {3}Module: \texttt {dataset\_generator.py}}{3}{section.3}%
+\contentsline {subsection}{\numberline {3.1}Purpose}{3}{subsection.3.1}%
+\contentsline {subsection}{\numberline {3.2}Edge and node conventions}{3}{subsection.3.2}%
+\contentsline {subsection}{\numberline {3.3}Sampling strategy}{3}{subsection.3.3}%
+\contentsline {subsection}{\numberline {3.4}Valid topological cases}{3}{subsection.3.4}%
+\contentsline {subsection}{\numberline {3.5}Feature vector}{4}{subsection.3.5}%
+\contentsline {section}{\numberline {4}Module: \texttt {cut\_area.py}}{4}{section.4}%
+\contentsline {subsection}{\numberline {4.1}Purpose}{4}{subsection.4.1}%
+\contentsline {subsection}{\numberline {4.2}Sub-polygon construction}{4}{subsection.4.2}%
+\contentsline {subsection}{\numberline {4.3}Area computation}{5}{subsection.4.3}%
+\contentsline {subsection}{\numberline {4.4}Validation}{5}{subsection.4.4}%
+\contentsline {section}{\numberline {5}Module: \texttt {validate\_geometry.py}}{5}{section.5}%
+\contentsline {subsection}{\numberline {5.1}Purpose}{5}{subsection.5.1}%
+\contentsline {subsection}{\numberline {5.2}Test 1: Sanity check}{5}{subsection.5.2}%
+\contentsline {subsection}{\numberline {5.3}Test 2: Convergence study}{5}{subsection.5.3}%
+\contentsline {subsection}{\numberline {5.4}Discussion}{5}{subsection.5.4}%
+\contentsline {section}{\numberline {6}Summary and Next Steps}{6}{section.6}%

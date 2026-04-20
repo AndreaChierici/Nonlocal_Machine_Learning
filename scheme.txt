@@ -1,0 +1,20 @@
+rect_disk_area.py
+      |
+      | true area (ground truth label)
+      v
+dataset_generator.py  --->  dataset_cut_elements.npz
+                                      |
+                                      | (loaded once at training time)
+                                      v
+                              [input features]  -->  network.py  -->  (t_i, t_j)
+                                                                           |
+                                                                    cut_area.py
+                                                                           |
+                                                                    predicted area
+                                                                           |
+                                                              loss = (predicted - true)^2
+                                                                           |
+                                                                       backprop
+                                                                           |
+                                                                    trained model
+                                                                    (saved to disk)

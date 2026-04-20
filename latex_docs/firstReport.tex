@@ -1,0 +1,499 @@
+% !TEX program = lualatex
+\DocumentMetadata{
+  pdfstandard = ua-2,
+  pdfversion  = 2.0,
+  lang        = en-US,
+  tagging     = on,
+}
+\documentclass[11pt, a4paper]{article}
+
+\usepackage{fontspec}
+\usepackage{unicode-math}
+\setmainfont{Latin Modern Roman}
+\setmathfont{Latin Modern Math}
+
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\usepackage{booktabs}
+\usepackage{microtype}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{amsmath, amsthm}
+\usepackage{parskip}
+
+\hypersetup{
+  colorlinks = true,
+  linkcolor  = blue!60!black,
+  urlcolor   = blue!60!black,
+}
+
+\lstset{
+  language     = Python,
+  basicstyle   = \ttfamily\small,
+  keywordstyle = \color{blue!70!black}\bfseries,
+  commentstyle = \color{gray},
+  stringstyle  = \color{orange!80!black},
+  breaklines   = true,
+  frame        = single,
+  framerule    = 0.4pt,
+  rulecolor    = \color{gray!40},
+  backgroundcolor = \color{gray!5},
+  xleftmargin  = 6pt,
+  xrightmargin = 6pt,
+}
+
+\newtheorem{remark}{Remark}
+
+% ---------------------------------------------------------------------------
+\title{%
+  AI-Accelerated Finite Element Assembly for Nonlocal Operators:\\
+  \large Python Infrastructure for Cut-Parameter Learning
+}
+\author{Andrea Chierici}
+\date{\today}
+% ---------------------------------------------------------------------------
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+% ===========================================================================
+\section{Problem Setting}
+% ===========================================================================
+
+We consider the finite element discretization of the nonlocal Poisson
+problem driven by the operator
+\[
+  \mathcal{L}u(\mathbf{x})
+  = 2\int_{\mathbb{R}^n} \bigl(u(\mathbf{y}) - u(\mathbf{x})\bigr)\,
+    \gamma(\mathbf{x},\mathbf{y})\,\mathrm{d}\mathbf{y},
+\]
+where the kernel $\gamma$ is compactly supported on $B_\delta(\mathbf{x})$,
+the ball of radius $\delta$ (the \emph{horizon}) centered at $\mathbf{x}$.
+The variational formulation involves a double integral whose assembly cost
+scales as $\mathcal{O}(\delta^n h^{-2n})$, far exceeding the
+$\mathcal{O}(h^{-n})$ cost of classical operators.
+
+For each outer quadrature point $\mathbf{x}$, the inner integral is
+evaluated over intersections $E_k \cap B_\delta(\mathbf{x})$, which are
+bounded by curved interfaces.  In the current implementation this is handled
+in two sequential steps.
+\begin{enumerate}
+  \item \textbf{Geometric approximation.}  The ball boundary inside each cut
+        element is replaced by a straight line (in 2D), producing cut
+        parameters $\mathcal{C}$.
+  \item \textbf{Exact subdomain polynomial integration (ESPI).}  Given
+        $\mathcal{C}$, exact quadrature weights for polynomial integrands
+        are computed analytically on the reference element.
+\end{enumerate}
+
+The present work targets step~1.  The goal is to replace the analytical
+geometric algorithm with a neural network
+$f_\theta:\text{geometry}\to\mathcal{C}$ that minimises the area mismatch
+\[
+  \mathcal{L}_{\mathrm{area}}
+  = \Bigl(\lvert E_k^{\mathcal{C}}\rvert
+          - \lvert E_k \cap B_\delta(\mathbf{x}_c)\rvert\Bigr)^2.
+\]
+
+\medskip
+The infrastructure developed so far consists of four Python modules,
+described in the following sections.  All modules operate on
+\textbf{QUAD4 elements} on a Cartesian mesh in 2D, with element size $h$.
+Throughout, we work in \emph{local coordinates}: the element is
+$[0,h]\times[0,h]$, and the ball center is expressed relative to the
+element corner.
+
+% ===========================================================================
+\section{Module: \texttt{rect\_disk\_area.py}}
+% ===========================================================================
+
+\subsection{Purpose}
+
+This module computes the \emph{exact} area of the intersection of an
+axis-aligned rectangle and a disk:
+\[
+  \mathcal{A}_{\mathrm{true}}
+  = \lvert [x_0,x_1]\times[y_0,y_1] \cap B_\delta(c_x,c_y) \rvert.
+\]
+This quantity is used as the ground-truth label during data generation.
+It is never called at inference time.
+
+\subsection{Algorithm}
+
+The computation uses the \textbf{polygon--circle intersection algorithm}
+based on Green's theorem.  The rectangle is treated as a directed polygon
+with four vertices in counter-clockwise order.  For each directed edge
+$\overrightarrow{AB}$, a signed area contribution is accumulated:
+\begin{itemize}
+  \item If both $A$ and $B$ lie inside the disk: triangle contribution
+        $\tfrac{1}{2}(\mathbf{A}\times\mathbf{B})$.
+  \item If $A$ is inside and $B$ is outside (or vice versa): a triangle
+        contribution up to the intersection point, plus a circular arc
+        (sector) contribution.
+  \item If both $A$ and $B$ lie outside the disk: either zero contribution
+        (if the edge does not intersect the circle) or a triangle between
+        the two intersection points plus two arc contributions.
+\end{itemize}
+The signed sector area from point $\mathbf{P}$ to point $\mathbf{Q}$ on a
+circle of radius $r$ centered at the origin is
+\[
+  \mathcal{S}(r,\mathbf{P},\mathbf{Q})
+  = \tfrac{1}{2}\,r^2\,
+    \operatorname{atan2}\!\bigl(\mathbf{P}\times\mathbf{Q},\;
+                                \mathbf{P}\cdot\mathbf{Q}\bigr).
+\]
+The final area is the absolute value of the accumulated signed sum.  This
+approach handles \emph{all} geometric configurations without case-branching
+on the number of corners inside the disk.
+
+\subsection{Validation}
+
+The analytical result is validated against a Monte Carlo estimate:
+\[
+  \mathcal{A}_{\mathrm{MC}}
+  = \lvert E_k\rvert \cdot
+    \frac{\#\{\text{samples in }B_\delta\}}{\#\{\text{total samples}\}},
+\]
+using $10^6$ uniform samples in the rectangle.
+All test cases pass with relative error below $2\times10^{-3}$
+(limited by Monte Carlo variance), and exact limiting cases
+($\lvert E_k\rvert = 1$, $\lvert E_k \cap B_\delta\rvert = \pi r^2$,
+quarter-disk $= \pi r^2/4$) are reproduced to machine precision.
+
+% ===========================================================================
+\section{Module: \texttt{dataset\_generator.py}}
+% ===========================================================================
+
+\subsection{Purpose}
+
+This module generates the training dataset by sampling random
+cut-element configurations on a Cartesian QUAD4 mesh.
+
+\subsection{Edge and node conventions}
+
+Nodes are numbered counter-clockwise:
+\[
+  \text{node }0=(0,0),\quad
+  \text{node }1=(h,0),\quad
+  \text{node }2=(h,h),\quad
+  \text{node }3=(0,h).
+\]
+Edges are also numbered counter-clockwise, with each edge parametrized
+by $t\in[0,1]$:
+\begin{align*}
+  \text{edge }0\ (\text{bottom}):&\quad \mathbf{P}(t) = (th,\,0),\\
+  \text{edge }1\ (\text{right}): &\quad \mathbf{P}(t) = (h,\,th),\\
+  \text{edge }2\ (\text{top}):   &\quad \mathbf{P}(t) = ((1-t)h,\,h),\\
+  \text{edge }3\ (\text{left}):  &\quad \mathbf{P}(t) = (0,\,(1-t)h).
+\end{align*}
+
+\subsection{Sampling strategy}
+
+For each sample:
+\begin{enumerate}
+  \item Sample $\delta \sim \mathcal{U}(\delta_{\min},\delta_{\max})$
+        where $\delta_{\min} = r_{\min} h$ and $\delta_{\max} = r_{\max} h$
+        for user-specified ratios $r_{\min}, r_{\max}$.
+  \item Sample the ball center $(c_x, c_y) \sim
+        \mathcal{U}([{-\delta}, h{+\delta}]^2)$.
+  \item Classify each node $\mathbf{x}_k$ as \emph{inside} if
+        $\lvert\mathbf{x}_k - \mathbf{x}_c\rvert \leq \delta$.
+  \item \textbf{Reject} the sample if any of the following hold:
+        \begin{itemize}
+          \item all 4 nodes are inside or all 4 are outside
+                (not a cut element);
+          \item exactly 2 nodes are inside and they are
+                \emph{diagonally opposite} (nodes $\{0,2\}$ or $\{1,3\}$);
+          \item the number of edge crossings is not exactly 2,
+                or both crossings are on the same edge.
+        \end{itemize}
+\end{enumerate}
+The diagonal-2 case is excluded because the node-sign pattern cannot
+distinguish it from two separate intersections, making the edge-crossing
+detection ambiguous.
+
+\subsection{Valid topological cases}
+
+Under the above filtering, the valid configurations and their edge-pair
+distributions are summarised in Table~\ref{tab:cases}.
+
+\begin{table}[ht]
+\centering
+\caption{Valid cut-element topological cases for a QUAD4 element.}
+\label{tab:cases}
+\begin{tabular}{ccccc}
+\toprule
+Nodes inside & Inside set (example) & Edge pair type
+             & Example edge pair & Polygon type \\
+\midrule
+1 & $\{1\}$     & adjacent & $(0,1)$ & triangle \\
+2 & $\{1,2\}$   & opposite & $(0,2)$ & quadrilateral \\
+2 & $\{0,1\}$   & adjacent & $(3,1)$ & quadrilateral \\
+3 & $\{0,1,2\}$ & adjacent & $(2,3)$ & pentagon \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Feature vector}
+
+Each sample is stored as a 9-dimensional feature vector
+$\mathbf{x} \in \mathbb{R}^9$:
+\[
+  \mathbf{x} =
+  \Bigl(
+    \tfrac{c_x - x_0}{h},\;
+    \tfrac{c_y - y_0}{h},\;
+    \tfrac{\delta}{h},\;
+    \tfrac{h_x}{h},\;
+    \tfrac{h_y}{h},\;
+    s_0,\; s_1,\; s_2,\; s_3
+  \Bigr),
+\]
+where $s_k = +1$ if node $k$ is inside $B_\delta$, and $s_k = -1$
+otherwise.  Expressing the ball center in local coordinates
+relative to the element corner achieves \emph{translation invariance};
+normalizing by $h$ achieves \emph{scale invariance}.
+
+For each valid sample, the dataset also records: the true intersection
+area $\mathcal{A}_{\mathrm{true}}$ (from \texttt{rect\_disk\_area.py}),
+the crossed edge indices $(e_i, e_j)$, and the crossing parameters
+$(t_i, t_j)$.
+
+% ===========================================================================
+\section{Module: \texttt{cut\_area.py}}
+% ===========================================================================
+
+\subsection{Purpose}
+
+This module computes the area of the sub-element polygon on the inside
+of a cut line, as a \emph{differentiable} function of the crossing
+parameters $(t_i, t_j)$, using PyTorch.  It is the bridge between the
+network output and the loss function.
+
+\subsection{Sub-polygon construction}
+
+Given crossing parameters $t_i \in (0,1)$ on edge $e_i$ and
+$t_j \in (0,1)$ on edge $e_j$, the cut line connects
+\[
+  P_i = \mathbf{P}_{e_i}(t_i), \qquad P_j = \mathbf{P}_{e_j}(t_j).
+\]
+The element boundary is divided into two arcs by $P_i$ and $P_j$:
+\begin{align*}
+  \text{Arc A}: &\quad \text{nodes }(e_i+1)\bmod 4,\;\ldots,\;e_j
+                         \text{ in CCW order},\\
+  \text{Arc B}: &\quad \text{nodes }(e_j+1)\bmod 4,\;\ldots,\;e_i
+                         \text{ in CCW order (complementary arc)}.
+\end{align*}
+The inside arc is identified as the arc whose node indices are a subset
+of the inside-node set.  The sub-polygon on the inside is then:
+\[
+  \Pi = \bigl[P_i,\;\text{Arc nodes in CCW order},\;P_j\bigr].
+\]
+
+\begin{remark}
+  The inside-node mask selects which arc to use, but does \emph{not}
+  filter individual nodes within the arc.  All nodes on the chosen arc
+  are included in the polygon, regardless of their ball membership.
+  The sub-polygon is a geometric region defined by the cut \emph{line},
+  not by the ball boundary.  This is the key distinction from the true
+  intersection $E_k \cap B_\delta$.
+\end{remark}
+
+\subsection{Area computation}
+
+The area is computed via the \textbf{shoelace formula}:
+\[
+  \lvert E_k^{\mathcal{C}}\rvert
+  = \frac{1}{2}\,\Bigl\lvert
+      \sum_{i=0}^{n-1} \bigl(x_i y_{i+1} - x_{i+1} y_i\bigr)
+    \Bigr\rvert,
+\]
+where the vertex coordinates $(x_i, y_i)$ are PyTorch tensors.
+Since $P_i$ and $P_j$ depend \emph{linearly} on $(t_i, t_j)$, the
+shoelace sum is a polynomial in $(t_i, t_j)$, and PyTorch's automatic
+differentiation computes $\partial\lvert E_k^{\mathcal{C}}\rvert /
+\partial t_i$ and $\partial\lvert E_k^{\mathcal{C}}\rvert / \partial t_j$
+exactly.
+
+\subsection{Validation}
+
+The module is tested on all 12 valid topological configurations
+(4 cases with 1 node inside, 4 with 2 adjacent nodes, 4 with 3 nodes
+inside), covering all 6 possible edge pairs.  In each case the computed
+area matches the expected value to machine precision, and the gradients
+$(\partial A/\partial t_i,\, \partial A/\partial t_j)$ are verified to
+be nonzero, confirming that backpropagation will work correctly.
+
+% ===========================================================================
+\section{Module: \texttt{validate\_geometry.py}}
+% ===========================================================================
+
+\subsection{Purpose}
+
+This module performs a cross-validation between \texttt{cut\_area} and
+\texttt{rect\_disk\_area} on real configurations drawn from the dataset.
+The quantity of interest is
+\[
+  A_{\mathrm{err}}
+  = \bigl\lvert
+      \lvert E_k^{\mathcal{C}(t_i^*,t_j^*)}\rvert
+      - \lvert E_k \cap B_\delta\rvert
+    \bigr\rvert,
+\]
+where $(t_i^*, t_j^*)$ are the \emph{exact} circle-edge crossing
+parameters computed from the quadratic
+$\lvert \mathbf{P}_{e}(t) - \mathbf{x}_c \rvert^2 = \delta^2$.
+This error measures the purely geometric discrepancy between the
+straight chord and the true circular arc.
+
+\subsection{Test 1: Sanity check}
+
+Table~\ref{tab:sanity} reports $A_{\mathrm{err}}$ for 20 randomly drawn
+configurations at $h=1$ and $\delta/h \in [2, 4]$.  The errors are
+small relative to the element area ($h^2 = 1$) and consistent across
+all topological cases.
+
+\begin{table}[ht]
+\centering
+\caption{Sanity check: \texttt{cut\_area} vs \texttt{rect\_disk\_area}
+         for 20 samples at $h=1$, $\delta/h\in[2,4]$.}
+\label{tab:sanity}
+\small
+\begin{tabular}{rrrrrr}
+\toprule
+idx & nodes in & edges & true area & cut area & $A_{\mathrm{err}}$ \\
+\midrule
+ 0 & 1 & (0,3) & 0.005136 & 0.005021 & $1.15\times10^{-4}$ \\
+ 1 & 1 & (1,2) & 0.011767 & 0.011336 & $4.32\times10^{-4}$ \\
+ 2 & 2 & (0,2) & 0.750196 & 0.713678 & $3.65\times10^{-2}$ \\
+ 3 & 1 & (0,3) & 0.114307 & 0.084207 & $3.01\times10^{-2}$ \\
+ 4 & 3 & (1,2) & 0.919043 & 0.904770 & $1.43\times10^{-2}$ \\
+ 5 & 1 & (1,2) & 0.262280 & 0.227874 & $3.44\times10^{-2}$ \\
+ 6 & 2 & (0,2) & 0.918789 & 0.886571 & $3.22\times10^{-2}$ \\
+ 7 & 1 & (0,3) & 0.021165 & 0.020407 & $7.58\times10^{-4}$ \\
+ 8 & 1 & (0,1) & 0.184792 & 0.150199 & $3.46\times10^{-2}$ \\
+ 9 & 2 & (1,3) & 0.258839 & 0.213435 & $4.54\times10^{-2}$ \\
+10 & 2 & (0,2) & 0.292507 & 0.263313 & $2.92\times10^{-2}$ \\
+11 & 1 & (1,2) & 0.001096 & 0.001036 & $6.00\times10^{-5}$ \\
+12 & 2 & (0,2) & 0.428601 & 0.393500 & $3.51\times10^{-2}$ \\
+13 & 1 & (0,1) & 0.110936 & 0.103019 & $7.92\times10^{-3}$ \\
+14 & 2 & (1,3) & 0.452272 & 0.424213 & $2.81\times10^{-2}$ \\
+15 & 2 & (1,3) & 0.556025 & 0.532146 & $2.39\times10^{-2}$ \\
+16 & 2 & (1,3) & 0.163177 & 0.130463 & $3.27\times10^{-2}$ \\
+17 & 3 & (1,2) & 0.978915 & 0.978228 & $6.88\times10^{-4}$ \\
+18 & 1 & (0,3) & 0.249808 & 0.229065 & $2.07\times10^{-2}$ \\
+19 & 3 & (0,3) & 0.983213 & 0.982401 & $8.12\times10^{-4}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Test 2: Convergence study}
+
+We fix $\delta = 1$ and vary $h \in \{1/2, 1/4, 1/8, 1/16, 1/32\}$,
+generating 5000 samples at each level.  The mean and maximum of
+$A_{\mathrm{err}}$ are reported in Table~\ref{tab:conv}, together with
+the empirical convergence rate estimated from consecutive levels as
+\[
+  p_k =
+  \frac{\log(\overline{A}_{\mathrm{err}}^{(k)} /
+             \overline{A}_{\mathrm{err}}^{(k-1)})}
+       {\log(h_k / h_{k-1})}.
+\]
+
+\begin{table}[ht]
+\centering
+\caption{Convergence of $A_{\mathrm{err}}$ as $h\to 0$
+         with $\delta=1$ fixed, 5000 samples per level.}
+\label{tab:conv}
+\begin{tabular}{rrrrr}
+\toprule
+$h$ & $\delta/h$ & mean $A_{\mathrm{err}}$ & max $A_{\mathrm{err}}$ & rate $p$ \\
+\midrule
+$1/2$  &  2 & $7.98\times10^{-3}$ & $2.90\times10^{-2}$ & ---  \\
+$1/4$  &  4 & $9.76\times10^{-4}$ & $3.62\times10^{-3}$ & 3.03 \\
+$1/8$  &  8 & $1.21\times10^{-4}$ & $4.45\times10^{-4}$ & 3.02 \\
+$1/16$ & 16 & $1.54\times10^{-5}$ & $5.68\times10^{-5}$ & 2.97 \\
+$1/32$ & 32 & $1.88\times10^{-6}$ & $6.84\times10^{-6}$ & 3.04 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Discussion}
+
+The empirical rate is consistently close to 3, confirming the theoretical
+prediction $A_{\mathrm{err}} = \mathcal{O}(h^3)$.  This can be understood
+geometrically: as $h \to 0$ with $\delta$ fixed, the chord length scales
+as $\mathcal{O}(h)$ and the sagitta (the maximum distance between the chord
+and the arc) scales as $\mathcal{O}(h^2/\delta)$, so the area of the
+circular segment between them scales as
+\[
+  A_{\mathrm{err}}
+  \sim \tfrac{2}{3}\cdot\text{chord}\cdot\text{sagitta}
+  \sim \mathcal{O}\!\left(\frac{h^3}{\delta}\right).
+\]
+This $\mathcal{O}(h^3)$ baseline is what the neural network must
+\emph{improve upon}: by learning a cut line that minimises
+$\mathcal{L}_{\mathrm{area}}$ rather than merely passing through the
+exact crossing points, the network can potentially reduce $A_{\mathrm{err}}$
+below the chord-based approximation.
+
+\begin{remark}
+  The $\mathcal{O}(h^3)$ rate measured here is for the exact crossing
+  parameters $(t_i^*, t_j^*)$.  The previously published $\mathcal{O}(h^2)$
+  estimate in the companion paper applies to the quasi-area-preserving
+  geometric algorithm, which uses a different construction of the cut line.
+  The two rates are not directly comparable because the cut lines are
+  defined differently.
+\end{remark}
+
+% ===========================================================================
+\section{Summary and Next Steps}
+% ===========================================================================
+
+Table~\ref{tab:files} summarises the four modules and their roles in the
+overall pipeline.
+
+\begin{table}[ht]
+\centering
+\caption{Python modules and their roles.}
+\label{tab:files}
+\begin{tabular}{lll}
+\toprule
+Module & Role & Used at \\
+\midrule
+\texttt{rect\_disk\_area.py}   & Exact ground-truth area
+                                & Data generation only \\
+\texttt{dataset\_generator.py} & Sampling and feature extraction
+                                & Data generation only \\
+\texttt{cut\_area.py}          & Differentiable sub-polygon area
+                                & Training and inference \\
+\texttt{validate\_geometry.py} & Geometric baseline validation
+                                & Analysis only \\
+\midrule
+\texttt{network.py}            & Feedforward network $f_\theta$
+                                & \emph{(to be written)} \\
+\texttt{train.py}              & Training loop
+                                & \emph{(to be written)} \\
+\texttt{validate.py}           & Full model validation
+                                & \emph{(to be written)} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The immediate next step is to implement the network $f_\theta$ and the
+training loop.  The network takes the 9-dimensional feature vector
+$\mathbf{x}$ as input and outputs the two crossing parameters
+$(t_i, t_j)$, trained end-to-end by minimising
+\[
+  \mathcal{L}
+  = \frac{1}{N}\sum_{k=1}^{N}
+    \Bigl(
+      \lvert E_k^{\mathcal{C}(f_\theta(\mathbf{x}_k))}\rvert
+      - \lvert E_k \cap B_\delta(\mathbf{x}_k)\rvert
+    \Bigr)^2.
+\]
+
+\end{document}
